@@ -107,6 +107,7 @@ S3-compatible sync is implemented in the library; the CLI currently exposes `fol
 - `hx pause` / `hx resume` — stop emitting immediately (nothing recorded while paused)
 - `hx forget --since 15m` — hard-delete a time window (1h, 24h, 7d)
 - `hx export --last --redacted` — share evidence without secrets
+- `hx export --last --format jsonl` — machine-readable one-line JSON; use `--format jsonl --all` for every session
 - `hx pin --last` — exempt a session from retention pruning
 
 ---
