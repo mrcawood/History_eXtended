@@ -248,11 +248,7 @@ func encodeJSONLSession(exp *SessionExport, redact bool) ([]byte, error) {
 		})
 	}
 	for _, a := range exp.Artifacts {
-		rec.Artifacts = append(rec.Artifacts, jsonlArtifact{
-			ArtifactID: a.ArtifactID,
-			Kind:       a.Kind,
-			BlobPath:   a.BlobPath,
-		})
+		rec.Artifacts = append(rec.Artifacts, jsonlArtifact(a))
 	}
 	return json.Marshal(rec)
 }
