@@ -996,30 +996,100 @@ func parseSince(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
-func cmdExport(args []string) {
-	sessionID := ""
-	useLast := false
-	redact := false
+type exportOpts struct {
+	format     string
+	sessionID  string
+	hasSession bool
+	useLast    bool
+	all        bool
+	redact     bool
+}
+
+func parseExportArgs(args []string) (exportOpts, error) {
+	opts := exportOpts{format: "markdown"}
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--session", "-s":
-			if i+1 < len(args) {
-				sessionID = args[i+1]
-				i++
+		arg := args[i]
+		switch {
+		case arg == "--session" || arg == "-s":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return opts, fmt.Errorf("--session requires a session ID")
 			}
-		case "--last":
-			useLast = true
-		case "--redacted":
-			redact = true
+			opts.sessionID = args[i+1]
+			opts.hasSession = true
+			i++
+		case arg == "--last":
+			opts.useLast = true
+		case arg == "--redacted":
+			opts.redact = true
+		case arg == "--all":
+			opts.all = true
+		case arg == "--format":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return opts, fmt.Errorf("--format requires a value (markdown|jsonl)")
+			}
+			opts.format = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--format="):
+			opts.format = strings.TrimPrefix(arg, "--format=")
+		case strings.HasPrefix(arg, "-"):
+			return opts, fmt.Errorf("unknown option %q", arg)
+		default:
+			return opts, fmt.Errorf("unexpected argument %q", arg)
 		}
 	}
+	switch opts.format {
+	case "markdown", "jsonl":
+	case "":
+		return opts, fmt.Errorf("--format requires a value (markdown|jsonl)")
+	default:
+		return opts, fmt.Errorf("unknown format %q (expected markdown or jsonl)", opts.format)
+	}
+	if opts.all {
+		if opts.format != "jsonl" {
+			return opts, fmt.Errorf("--all is only valid with --format jsonl")
+		}
+		if opts.hasSession {
+			return opts, fmt.Errorf("--all cannot be combined with --session")
+		}
+		if opts.useLast {
+			return opts, fmt.Errorf("--all cannot be combined with --last")
+		}
+	}
+	if opts.hasSession && opts.sessionID == "" {
+		return opts, fmt.Errorf("--session requires a non-empty session ID")
+	}
+	return opts, nil
+}
+
+func cmdExport(args []string) {
+	opts, err := parseExportArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hx export: %v\n", err)
+		os.Exit(1)
+	}
+	sessionID := opts.sessionID
+	redact := opts.redact
 	conn, err := db.Open(dbPath())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hx export: %v\n", err)
 		os.Exit(1)
 	}
 	defer func() { _ = conn.Close() }()
-	if useLast && sessionID == "" {
+	if opts.all {
+		exps, err := export.ExportAllSessions(conn)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hx export: %v\n", err)
+			os.Exit(1)
+		}
+		out, err := export.JSONLAll(exps, redact)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hx export: encode jsonl: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
+		return
+	}
+	if opts.useLast && sessionID == "" {
 		st := store.New(conn)
 		sid, err := st.LastSessionID()
 		if err != nil {
@@ -1029,13 +1099,23 @@ func cmdExport(args []string) {
 		sessionID = sid
 	}
 	if sessionID == "" {
-		fmt.Fprintf(os.Stderr, "hx export: usage: hx export [--session <SID>|--last] [--redacted]\n")
+		fmt.Fprintf(os.Stderr, "hx export: usage: hx export [--session <SID>|--last] [--format markdown|jsonl] [--redacted]\n")
+		fmt.Fprintf(os.Stderr, "  Use --format jsonl with --all to export every session as JSONL.\n")
 		os.Exit(1)
 	}
 	exp, err := export.ExportSession(conn, sessionID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hx export: %v\n", err)
 		os.Exit(1)
+	}
+	if opts.format == "jsonl" {
+		out, err := export.JSONL(exp, redact)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hx export: encode jsonl: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
+		return
 	}
 	fmt.Print(export.Markdown(exp, redact))
 }
@@ -1384,7 +1464,7 @@ func printRootHelp(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  import    import shell history file")
 	_, _ = fmt.Fprintln(w, "  pin       pin session (exempt from retention)")
 	_, _ = fmt.Fprintln(w, "  forget    delete events in time window")
-	_, _ = fmt.Fprintln(w, "  export    export session as markdown")
+	_, _ = fmt.Fprintln(w, "  export    export session as markdown or JSONL")
 	_, _ = fmt.Fprintln(w, "  sync      multi-device sync (init, status, push, pull)")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Getting started:")
@@ -1469,8 +1549,10 @@ var helpRegistry = map[string]func(io.Writer){
 		_, _ = fmt.Fprintln(w, "  Link artifact to session.")
 	},
 	"export": func(w io.Writer) {
-		_, _ = fmt.Fprintln(w, "hx export: usage: hx export [--session <SID>|--last] [--redacted]")
-		_, _ = fmt.Fprintln(w, "  Export session as markdown.")
+		_, _ = fmt.Fprintln(w, "hx export: usage: hx export [--session <SID>|--last] [--format markdown|jsonl] [--redacted]")
+		_, _ = fmt.Fprintln(w, "  Export session as markdown (default) or JSONL.")
+		_, _ = fmt.Fprintln(w, "  --format jsonl --all   export every session as one JSON object per line")
+		_, _ = fmt.Fprintln(w, "  --redacted             apply existing redaction to cmd and cwd")
 	},
 	"forget": func(w io.Writer) {
 		_, _ = fmt.Fprintln(w, "hx forget: usage: hx forget --since 15m|1h|24h|7d")
