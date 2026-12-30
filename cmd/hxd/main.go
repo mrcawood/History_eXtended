@@ -6,7 +6,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/mrcawood/History_eXtended/internal/config"
@@ -80,24 +82,36 @@ func main() {
 	cfg, _ := config.Load()
 	blobDir := blobDirFromConfig()
 	lastPrune := time.Now()
+	ing := ingest.NewIngester()
 
-	// Poll loop: ingest, sleep; run retention every 10 min
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	drain := func() {
+		if _, err := ing.Run(st, eventsPath, cfg); err != nil {
+			_, _ = os.Stderr.WriteString("hxd: drain: " + err.Error() + "\n")
+		}
+	}
+
+	// Poll loop: ingest only new spool lines, sleep; run retention every 10 min.
+	// The spool lives on tmpfs, so drain once on shutdown to avoid losing the
+	// last events written since the previous poll.
 	tick := 3 * time.Second
 	pruneInterval := 10 * time.Minute
 	for {
-		n, err := ingest.Run(st, eventsPath, cfg)
-		if err != nil {
+		if _, err := ing.Run(st, eventsPath, cfg); err != nil {
 			_, _ = os.Stderr.WriteString("hxd: ingest: " + err.Error() + "\n")
-		}
-		if n > 0 {
-			// Could update last_ingest_at file for hx status
 		}
 		if time.Since(lastPrune) >= pruneInterval && cfg != nil {
 			_, _ = retention.PruneEvents(dbc, cfg)
 			_, _ = retention.PruneBlobs(dbc, blobDir, cfg)
 			lastPrune = time.Now()
 		}
-		time.Sleep(tick)
+		select {
+		case <-sig:
+			drain()
+			return
+		case <-time.After(tick):
+		}
 	}
 }
 

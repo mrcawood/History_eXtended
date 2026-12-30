@@ -103,6 +103,45 @@ func TestMigrateSync(t *testing.T) {
 	}
 }
 
+func TestOpenPragmas(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pragmas.db")
+	conn, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	var journalMode string
+	if err := conn.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatalf("journal_mode: %v", err)
+	}
+	if journalMode != "wal" {
+		t.Errorf("journal_mode = %q, want wal", journalMode)
+	}
+	var synchronous int
+	if err := conn.QueryRow("PRAGMA synchronous").Scan(&synchronous); err != nil {
+		t.Fatalf("synchronous: %v", err)
+	}
+	if synchronous != 1 {
+		t.Errorf("synchronous = %d, want 1 (NORMAL)", synchronous)
+	}
+	var busyTimeout int
+	if err := conn.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatalf("busy_timeout: %v", err)
+	}
+	if busyTimeout < 5000 {
+		t.Errorf("busy_timeout = %d, want >= 5000", busyTimeout)
+	}
+	var tempStore int
+	if err := conn.QueryRow("PRAGMA temp_store").Scan(&tempStore); err != nil {
+		t.Fatalf("temp_store: %v", err)
+	}
+	if tempStore != 2 {
+		t.Errorf("temp_store = %d, want 2 (MEMORY)", tempStore)
+	}
+}
+
 func TestMigratePinned(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")

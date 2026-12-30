@@ -108,6 +108,44 @@ func TestLoadPathExpansion(t *testing.T) {
 	}
 }
 
+func TestDefaultSpoolDirUsesRuntimeDir(t *testing.T) {
+	runtime := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := filepath.Join(runtime, "hx", "spool")
+	if c.SpoolDir != want {
+		t.Errorf("SpoolDir = %q, want runtime tmpfs %q", c.SpoolDir, want)
+	}
+}
+
+func TestLoadPathExpansionRuntime(t *testing.T) {
+	dir := t.TempDir()
+	configDir := filepath.Join(dir, "hx")
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("spool_dir: $XDG_RUNTIME_DIR/hx/spool\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runtime := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := filepath.Join(runtime, "hx", "spool")
+	if c.SpoolDir != want {
+		t.Errorf("SpoolDir = %q, want %q", c.SpoolDir, want)
+	}
+}
+
 func TestLoadEnvOverride(t *testing.T) {
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, "hx")

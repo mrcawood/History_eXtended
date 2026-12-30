@@ -9,12 +9,28 @@ import (
 	"time"
 )
 
+type dbtx interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 type Store struct {
 	db *sql.DB
+	q  dbtx
 }
 
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, q: db}
+}
+
+// WithTx returns a Store bound to tx for transactional batches.
+func (s *Store) WithTx(tx *sql.Tx) *Store {
+	return &Store{db: s.db, q: tx}
+}
+
+// Begin starts a transaction on the underlying DB.
+func (s *Store) Begin() (*sql.Tx, error) {
+	return s.db.Begin()
 }
 
 // PreEvent from spool (t=pre)
@@ -49,7 +65,7 @@ func (s *Store) CmdID(cmdText string, ts float64) (int64, error) {
 	if now == 0 {
 		now = float64(time.Now().UnixNano()) / 1e9
 	}
-	_, err := s.db.Exec(
+	_, err := s.q.Exec(
 		`INSERT OR IGNORE INTO command_dict (cmd_hash, cmd_text, first_seen_at) VALUES (?, ?, ?)`,
 		hashHex, trimmed, now,
 	)
@@ -57,31 +73,31 @@ func (s *Store) CmdID(cmdText string, ts float64) (int64, error) {
 		return 0, err
 	}
 	var id int64
-	err = s.db.QueryRow(`SELECT cmd_id FROM command_dict WHERE cmd_hash = ?`, hashHex).Scan(&id)
+	err = s.q.QueryRow(`SELECT cmd_id FROM command_dict WHERE cmd_hash = ?`, hashHex).Scan(&id)
 	return id, err
 }
 
 // EnsureSession creates or updates session. Returns nil if session exists.
 func (s *Store) EnsureSession(sessionID, host, tty, initialCwd string, startedAt float64) error {
-	_, err := s.db.Exec(
+	_, err := s.q.Exec(
 		`INSERT OR IGNORE INTO sessions (session_id, started_at, host, tty, shell, initial_cwd) VALUES (?, ?, ?, ?, 'zsh', ?)`,
 		sessionID, startedAt, host, tty, initialCwd,
 	)
 	return err
 }
 
-// UpdateSessionEnded updates ended_at for session.
+// UpdateSessionEnded updates ended_at for session, skipping no-op writes.
 func (s *Store) UpdateSessionEnded(sessionID string, endedAt float64) error {
-	_, err := s.db.Exec(
-		`UPDATE sessions SET ended_at = ? WHERE session_id = ?`,
-		endedAt, sessionID,
+	_, err := s.q.Exec(
+		`UPDATE sessions SET ended_at = ? WHERE session_id = ? AND (ended_at IS NULL OR ended_at != ?)`,
+		endedAt, sessionID, endedAt,
 	)
 	return err
 }
 
 // PinSession sets pinned=1 for the session (M6). Exempts from retention.
 func (s *Store) PinSession(sessionID string) error {
-	res, err := s.db.Exec(`UPDATE sessions SET pinned = 1 WHERE session_id = ?`, sessionID)
+	res, err := s.q.Exec(`UPDATE sessions SET pinned = 1 WHERE session_id = ?`, sessionID)
 	if err != nil {
 		return err
 	}
@@ -95,7 +111,7 @@ func (s *Store) PinSession(sessionID string) error {
 // LastSessionID returns the session ID of the most recent event.
 func (s *Store) LastSessionID() (string, error) {
 	var sid string
-	err := s.db.QueryRow(`SELECT session_id FROM events ORDER BY COALESCE(ended_at, started_at) DESC LIMIT 1`).Scan(&sid)
+	err := s.q.QueryRow(`SELECT session_id FROM events ORDER BY COALESCE(ended_at, started_at) DESC LIMIT 1`).Scan(&sid)
 	if err != nil {
 		return "", err
 	}
@@ -107,7 +123,7 @@ func (s *Store) EnsureImportSession(sessionID, batchID, sourceFile, host string,
 	if host == "" {
 		host = "import"
 	}
-	_, err := s.db.Exec(
+	_, err := s.q.Exec(
 		`INSERT OR IGNORE INTO sessions (session_id, started_at, host, origin, import_batch_id, source_file) VALUES (?, ?, ?, 'import', ?, ?)`,
 		sessionID, startedAt, host, batchID, sourceFile,
 	)
@@ -121,7 +137,7 @@ func (s *Store) InsertImportEvent(cmd string, startedAt float64, durationMs int6
 	if durationMs > 0 {
 		endedAt = startedAt + float64(durationMs)/1000
 	}
-	res, err := s.db.Exec(
+	res, err := s.q.Exec(
 		`INSERT OR IGNORE INTO events (session_id, seq, started_at, ended_at, duration_ms, exit_code, pipe_status_json, cwd, cmd_id, origin, quality_tier, source_file, source_host, import_batch_id) VALUES (?, ?, ?, ?, ?, NULL, '[]', '', ?, 'import', ?, ?, ?, ?)`,
 		sessionID, seq, startedAt, endedAt, durationMs, cmdID, qualityTier, sourceFile, sourceHost, batchID,
 	)
@@ -131,7 +147,7 @@ func (s *Store) InsertImportEvent(cmd string, startedAt float64, durationMs int6
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		eventID, _ := res.LastInsertId()
-		_, _ = s.db.Exec(`INSERT INTO events_fts(rowid, cmd_text, cwd) VALUES (?, ?, ?)`, eventID, cmd, "")
+		_, _ = s.q.Exec(`INSERT INTO events_fts(rowid, cmd_text, cwd) VALUES (?, ?, ?)`, eventID, cmd, "")
 	}
 	return n > 0, nil
 }
@@ -148,7 +164,7 @@ func (s *Store) InsertSyncEvent(cmd string, startedAt, endedAt float64, duration
 	if exitCode != nil {
 		exit = *exitCode
 	}
-	res, err := s.db.Exec(
+	res, err := s.q.Exec(
 		`INSERT OR IGNORE INTO events (session_id, seq, started_at, ended_at, duration_ms, exit_code, pipe_status_json, cwd, cmd_id, origin) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, 'sync')`,
 		sessionIDInDB, seq, startedAt, endedAt, durationMs, exit, cwd, cmdID,
 	)
@@ -158,14 +174,14 @@ func (s *Store) InsertSyncEvent(cmd string, startedAt, endedAt float64, duration
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		eventID, _ := res.LastInsertId()
-		_, _ = s.db.Exec(`INSERT INTO events_fts(rowid, cmd_text, cwd) VALUES (?, ?, ?)`, eventID, cmd, cwd)
+		_, _ = s.q.Exec(`INSERT INTO events_fts(rowid, cmd_text, cwd) VALUES (?, ?, ?)`, eventID, cmd, cwd)
 	}
 	return n > 0, nil
 }
 
 // EnsureSyncSession creates a session for sync import. host may include node label.
 func (s *Store) EnsureSyncSession(sessionIDInDB, host, tty, initialCwd string, startedAt float64) error {
-	_, err := s.db.Exec(
+	_, err := s.q.Exec(
 		`INSERT OR IGNORE INTO sessions (session_id, started_at, host, tty, shell, initial_cwd, origin) VALUES (?, ?, ?, ?, 'zsh', ?, 'sync')`,
 		sessionIDInDB, startedAt, host, tty, initialCwd,
 	)
@@ -181,7 +197,7 @@ func (s *Store) InsertEvent(pre *PreEvent, post *PostEvent, cmdID int64) (bool, 
 		b, _ := json.Marshal(post.Pipe)
 		pipeJSON = string(b)
 	}
-	res, err := s.db.Exec(
+	res, err := s.q.Exec(
 		`INSERT OR IGNORE INTO events (session_id, seq, started_at, ended_at, duration_ms, exit_code, pipe_status_json, cwd, cmd_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		pre.Sid, pre.Seq, pre.Ts, post.Ts, post.DurMs, post.Exit, pipeJSON, pre.Cwd, cmdID,
 	)
@@ -191,7 +207,7 @@ func (s *Store) InsertEvent(pre *PreEvent, post *PostEvent, cmdID int64) (bool, 
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		eventID, _ := res.LastInsertId()
-		_, _ = s.db.Exec(
+		_, _ = s.q.Exec(
 			`INSERT INTO events_fts(rowid, cmd_text, cwd) VALUES (?, ?, ?)`,
 			eventID, pre.Cmd, pre.Cwd,
 		)

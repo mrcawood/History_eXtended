@@ -103,3 +103,42 @@ func TestPinSession(t *testing.T) {
 		t.Errorf("pinned = %d, want 1", pinned)
 	}
 }
+
+func TestUpdateSessionEndedSkipsNoop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	conn, err := db.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	st := New(conn)
+	if err := st.EnsureSession("noop-s1", "h", "pts/0", "/x", 1700000000); err != nil {
+		t.Fatalf("EnsureSession: %v", err)
+	}
+	if err := st.UpdateSessionEnded("noop-s1", 1700000001); err != nil {
+		t.Fatalf("UpdateSessionEnded: %v", err)
+	}
+	var before int64
+	if err := conn.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateSessionEnded("noop-s1", 1700000001); err != nil {
+		t.Fatalf("repeat UpdateSessionEnded: %v", err)
+	}
+	var after int64
+	if err := conn.QueryRow("SELECT total_changes()").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("no-op UpdateSessionEnded wrote rows: total_changes %d -> %d", before, after)
+	}
+	if err := st.UpdateSessionEnded("noop-s1", 1700000002); err != nil {
+		t.Fatalf("UpdateSessionEnded change: %v", err)
+	}
+	if err := conn.QueryRow("SELECT total_changes()").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after == before {
+		t.Error("UpdateSessionEnded with a new value did not write")
+	}
+}

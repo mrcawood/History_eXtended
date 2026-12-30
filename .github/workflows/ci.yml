@@ -25,7 +25,7 @@ jobs:
             docker run -d --name minio --network "$JOB_NET" \
               -e MINIO_ROOT_USER=minioadmin \
               -e MINIO_ROOT_PASSWORD=minioadmin \
-              minio/minio:RELEASE.2025-09-07T16-13-09Z \
+              pgsty/minio:RELEASE.2026-08-04T00-00-00Z \
               server /data --console-address ":9001"
             MINIO_HOST=minio
           else
@@ -33,7 +33,7 @@ jobs:
               -p 9000:9000 -p 9001:9001 \
               -e MINIO_ROOT_USER=minioadmin \
               -e MINIO_ROOT_PASSWORD=minioadmin \
-              minio/minio:RELEASE.2025-09-07T16-13-09Z \
+              pgsty/minio:RELEASE.2026-08-04T00-00-00Z \
               server /data --console-address ":9001"
             MINIO_HOST=127.0.0.1
           fi
@@ -54,12 +54,29 @@ jobs:
           exit 1
 
       - name: Create MinIO buckets
+        env:
+          HX_S3_ENDPOINT: ${{ env.HX_S3_ENDPOINT }}
         run: |
-          curl -sfLo /tmp/mc https://dl.min.io/client/mc/release/linux-amd64/mc
-          chmod +x /tmp/mc
-          /tmp/mc alias set local "${HX_S3_ENDPOINT}" minioadmin minioadmin
-          /tmp/mc mb local/test-bucket --ignore-existing
-          /tmp/mc mb local/hx-test --ignore-existing
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import os
+          import boto3
+          from botocore.config import Config
+
+          s3 = boto3.client(
+              "s3",
+              endpoint_url=os.environ["HX_S3_ENDPOINT"],
+              aws_access_key_id="minioadmin",
+              aws_secret_access_key="minioadmin",
+              region_name="us-east-1",
+              config=Config(s3={"addressing_style": "path"}),
+          )
+          for bucket in ("test-bucket", "hx-test"):
+              try:
+                  s3.create_bucket(Bucket=bucket)
+              except s3.exceptions.BucketAlreadyOwnedByYou:
+                  pass
+          PY
 
       - name: Build
         run: go build -tags sqlite_fts5 -o /dev/null ./cmd/hx ./cmd/hxd ./cmd/hx-emit

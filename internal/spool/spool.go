@@ -1,9 +1,9 @@
 package spool
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -23,32 +23,59 @@ type Event struct {
 	Pipe  []int   `json:"pipe"`
 }
 
-// Read opens events.jsonl and yields parsed events. Skips invalid lines.
-func Read(eventsPath string) ([]Event, error) {
+// ReadResult is one incremental read of the spool file.
+type ReadResult struct {
+	Events     []Event
+	NextOffset int64
+	Truncated  bool
+}
+
+// ReadFrom reads complete events starting at offset and returns the offset to
+// resume from. It never rewrites the spool. A trailing partial line is left
+// for the next call. If the file shrank below offset (rotated or cleared), it
+// restarts at zero and sets Truncated.
+func ReadFrom(eventsPath string, offset int64) (ReadResult, error) {
 	f, err := os.Open(eventsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return ReadResult{NextOffset: 0, Truncated: offset > 0}, nil
 		}
-		return nil, err
+		return ReadResult{}, err
 	}
 	defer func() {
-		if closeErr := f.Close(); closeErr != nil {
-			// Log error but don't override original error
-			fmt.Fprintf(os.Stderr, "Warning: failed to close events file: %v\n", closeErr)
-		}
+		_ = f.Close()
 	}()
+	fi, err := f.Stat()
+	if err != nil {
+		return ReadResult{}, err
+	}
+	start := offset
+	truncated := false
+	if start < 0 || fi.Size() < start {
+		start = 0
+		truncated = true
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return ReadResult{}, err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	lastNL := bytes.LastIndexByte(data, '\n')
+	next := start
+	var complete []byte
+	if lastNL >= 0 {
+		complete = data[:lastNL+1]
+		next = start + int64(len(complete))
+	}
 	var out []Event
-	sc := bufio.NewScanner(f)
-	lineNum := 0
-	for sc.Scan() {
-		lineNum++
-		line := sc.Text()
-		if line == "" {
+	for _, line := range bytes.Split(complete, []byte("\n")) {
+		if len(line) == 0 {
 			continue
 		}
 		var e Event
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
+		if err := json.Unmarshal(line, &e); err != nil {
 			continue // skip invalid lines
 		}
 		if e.T != "pre" && e.T != "post" {
@@ -56,10 +83,16 @@ func Read(eventsPath string) ([]Event, error) {
 		}
 		out = append(out, e)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan %s: %w", eventsPath, err)
+	return ReadResult{Events: out, NextOffset: next, Truncated: truncated}, nil
+}
+
+// Read opens events.jsonl and yields all parsed events. Skips invalid lines.
+func Read(eventsPath string) ([]Event, error) {
+	res, err := ReadFrom(eventsPath, 0)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return res.Events, nil
 }
 
 // EventsPath returns path to events.jsonl in spool dir.

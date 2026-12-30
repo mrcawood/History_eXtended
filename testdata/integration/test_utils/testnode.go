@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/mattn/go-sqlite3"
 	"github.com/mrcawood/History_eXtended/internal/config"
 	"github.com/mrcawood/History_eXtended/internal/sync"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 // IntPtr returns a pointer to v (for optional SegmentEvent fields).
@@ -89,8 +89,8 @@ func (tn *TestNode) Cleanup() {
 // CreateTestSegment creates a test segment with events
 func (tn *TestNode) CreateTestSegment(events []sync.SegmentEvent) (*sync.Header, *sync.SegmentPayload) {
 	now := time.Now().UTC()
-	nodeID := tn.Dir // Use directory as unique node identifier
-	segmentID := fmt.Sprintf("seg-%s-%d", nodeID, now.Unix())
+	nodeID := tn.NodeID
+	segmentID := fmt.Sprintf("seg-%s-%d", nodeID, now.UnixNano())
 
 	header := &sync.Header{
 		Magic:      sync.Magic,
@@ -172,6 +172,7 @@ func (tn *TestNode) ListSegments() ([]string, error) {
 // NewNodeInVault creates a node in a specific vault (shares vault key)
 func NewNodeInVault(t *testing.T, vaultName, nodeName string) *TestNode {
 	node := NewTestNode(t, nodeName+"-in-"+vaultName)
+	node.NodeID = nodeName
 	// Override the vault key to be shared across all nodes in this vault
 	vaultKey := sha256.Sum256([]byte("vault:" + vaultName))
 	node.VaultKey = vaultKey[:]

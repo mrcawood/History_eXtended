@@ -3,7 +3,10 @@
 # Env overrides: HX_SPOOL_DIR, HX_BLOB_DIR, HX_DB_PATH
 # Paths support $XDG_DATA_HOME, $HOME
 
-# spool_dir: $XDG_DATA_HOME/hx/spool
+# spool_dir: $XDG_RUNTIME_DIR/hx/spool
+# Default spool is the per-user runtime dir (tmpfs/RAM) when available,
+# falling back to $XDG_DATA_HOME/hx/spool. hxd reads only new spool lines and
+# drains on SIGTERM.
 # blob_dir: $XDG_DATA_HOME/hx/blobs
 # db_path: $XDG_DATA_HOME/hx/hx.db
 

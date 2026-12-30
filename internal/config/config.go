@@ -2,6 +2,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -61,7 +62,7 @@ func Load() (*Config, error) {
 	configPath := filepath.Join(configHome, "hx", "config.yaml")
 
 	c := &Config{
-		SpoolDir:              filepath.Join(dataHome, "hx", "spool"),
+		SpoolDir:              defaultSpoolDir(dataHome),
 		BlobDir:               filepath.Join(dataHome, "hx", "blobs"),
 		DbPath:                filepath.Join(dataHome, "hx", "hx.db"),
 		RetentionEventsMonths: 12,
@@ -168,7 +169,21 @@ func xdgConfigHome() string {
 	return filepath.Join(home, ".config")
 }
 
-// resolvePath expands $XDG_DATA_HOME, $HOME in paths from config file.
+// defaultSpoolDir prefers a RAM-backed spool in the per-user runtime directory
+// (tmpfs on Linux), falling back to the data home when no runtime dir exists.
+// Both hxd and hx-emit resolve this the same way so they agree on the path.
+func defaultSpoolDir(dataHome string) string {
+	runtime := os.Getenv("XDG_RUNTIME_DIR")
+	if runtime == "" {
+		runtime = fmt.Sprintf("/run/user/%d", os.Getuid())
+	}
+	if fi, err := os.Stat(runtime); err == nil && fi.IsDir() {
+		return filepath.Join(runtime, "hx", "spool")
+	}
+	return filepath.Join(dataHome, "hx", "spool")
+}
+
+// resolvePath expands $XDG_DATA_HOME, $XDG_RUNTIME_DIR, $HOME in paths from config file.
 func resolvePath(p, dataHome string) string {
 	return filepath.Clean(os.Expand(p, func(key string) string {
 		if key == "XDG_DATA_HOME" {
@@ -176,6 +191,9 @@ func resolvePath(p, dataHome string) string {
 		}
 		if key == "XDG_CONFIG_HOME" {
 			return xdgConfigHome()
+		}
+		if key == "XDG_RUNTIME_DIR" {
+			return os.Getenv("XDG_RUNTIME_DIR")
 		}
 		if key == "HOME" {
 			home, _ := os.UserHomeDir()

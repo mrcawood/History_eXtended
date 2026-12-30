@@ -15,13 +15,24 @@ func Open(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
-	conn, err := sql.Open("sqlite3", path+"?_journal_mode=WAL")
+	conn, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
+	// One writer connection per process avoids self-inflicted SQLITE_BUSY;
+	// WAL still allows separate CLI processes to read concurrently.
+	conn.SetMaxOpenConns(1)
 	if err := conn.Ping(); err != nil {
 		if closeErr := conn.Close(); closeErr != nil {
 			return nil, fmt.Errorf("ping failed: %v, close failed: %w", err, closeErr)
+		}
+		return nil, err
+	}
+	// go-sqlite3 has no DSN parameter for temp_store; set it on the single
+	// pooled connection so temp b-trees stay in memory instead of disk.
+	if _, err := conn.Exec("PRAGMA temp_store = MEMORY"); err != nil {
+		if closeErr := conn.Close(); closeErr != nil {
+			return nil, fmt.Errorf("temp_store failed: %v, close failed: %w", err, closeErr)
 		}
 		return nil, err
 	}

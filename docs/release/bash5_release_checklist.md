@@ -47,7 +47,7 @@
 ### Manual smoke (optional but recommended)
 
 - [ ] Bash 5 shell: `source src/hooks/bash/hx.bash`; run `true`, `false`, `false | true`
-- [ ] Spool: `tail ~/.local/share/hx/spool/events.jsonl` shows pre+post for commands
+- [ ] Spool: `tail "${XDG_RUNTIME_DIR:-$HOME/.local/share}/hx/spool/events.jsonl"` shows pre+post for commands
 - [ ] No recursion: `hx status` does not log as a command event
 - [ ] Pause: `hx pause`; run command; `hx resume`; only post-resume command appears
 

@@ -133,7 +133,7 @@ To force on Bash < 5 (unsupported, best-effort): set `HX_BASH_ALLOW_UNSUPPORTED=
 
 ## Data locations
 
-- Spool: `$XDG_DATA_HOME/hx/spool/events.jsonl` (default: `~/.local/share/hx/spool/`)
+- Spool: `$XDG_RUNTIME_DIR/hx/spool/events.jsonl` (tmpfs/RAM default; falls back to `$XDG_DATA_HOME/hx/spool/` when no runtime dir exists). hxd ingests only new lines and drains the spool on SIGTERM.
 - DB: `$XDG_DATA_HOME/hx/hx.db`
 - Pause flag: `$XDG_DATA_HOME/hx/.paused`
 - Daemon PID: `$XDG_DATA_HOME/hx/hxd.pid`
